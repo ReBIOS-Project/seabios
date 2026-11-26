@@ -13,9 +13,11 @@
 // under the ReBIOS hypervisor.
 #define REBIOS_INTERFACE 0x52420001
 
-// A hypercall is VMCALL on Intel processors and VMMCALL on AMD's, where VMCALL
-// raises #UD, with the magic in the top half of EAX and the function in its
-// bottom half.
+// A hypercall is a write of AL to port 0xb2, from the BIOS's own code, with
+// the magic in the top half of EAX and the function in its bottom half. The
+// processor checks the I/O permissions of the code's task for it, as it does
+// for a write that raises an SMI through that port.
+#define REBIOS_HYPERCALL_PORT 0xb2
 #define REBIOS_HYPERCALL_MAGIC 0x52420000
 #define REBIOS_HC_DEBUG_PUTC 0x0000
 #define REBIOS_HC_RESET 0x0002
@@ -80,19 +82,12 @@ struct rebios_pnp_nodes {
 };
 
 extern int ReBIOSPresent;
-// Whether hypercalls are VMMCALL, as on AMD processors, rather than VMCALL.
-extern int ReBIOSVmmcall;
 
 static inline void rebios_hypercall(u32 function, u32 ebx)
 {
-    if (GET_GLOBAL(ReBIOSVmmcall))
-        asm volatile("vmmcall"
-                     : : "a"(REBIOS_HYPERCALL_MAGIC | function), "b"(ebx)
-                     : "memory");
-    else
-        asm volatile("vmcall"
-                     : : "a"(REBIOS_HYPERCALL_MAGIC | function), "b"(ebx)
-                     : "memory");
+    asm volatile("outb %%al, $" __stringify(REBIOS_HYPERCALL_PORT)
+                 : : "a"(REBIOS_HYPERCALL_MAGIC | function), "b"(ebx)
+                 : "memory");
 }
 
 #endif // rebios.h
