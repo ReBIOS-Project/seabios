@@ -272,9 +272,14 @@ handle_csm_0005(struct bregs *regs)
     rom = MAKE_FLATPTR(table->OpromSegment, 0);
     bdf = pci_bus_devfn_to_bdf(table->PciBus, table->PciDeviceFunction);
 
-    // The caller placed the rom; what lies below it is in use.
-    rom_placed((u32)rom);
-    rom_reserve(rom->size * 512);
+    // The caller placed the rom; what lies below it is in use.  A rom
+    // in memory from Legacy16GetTableAddress lies above the option rom
+    // area, and its memory is in use already.
+    int in_rom_area = (u32)rom < rom_get_max();
+    if (in_rom_area) {
+        rom_placed((u32)rom);
+        rom_reserve(rom->size * 512);
+    }
 
     // Set up PIC, PIT, timer, and keyboard so option ROMs can use
     // timer delays and keyboard input.  These are normally deferred to
@@ -289,7 +294,8 @@ handle_csm_0005(struct bregs *regs)
     // XX PnP seg/ofs should never be other than default
     callrom(rom, bdf);
 
-    rom_confirm(rom->size * 512);
+    if (in_rom_area)
+        rom_confirm(rom->size * 512);
 
     // Register BEV/BCV boot entries from the ROM's PnP header.
     // ROMs without PnP (e.g. VGA) don't need boot entries - they
