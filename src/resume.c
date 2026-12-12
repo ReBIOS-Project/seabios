@@ -128,7 +128,7 @@ tryReboot(void)
     dprintf(1, "Attempting a hard reboot\n");
 
     if (CONFIG_CSM && GET_GLOBAL(ReBIOSPresent))
-        rebios_hypercall(REBIOS_HC_RESET, REBIOS_RESET_COLD);
+        rebios_hypercall(REBIOS_HC_RESET, REBIOS_RESET_WARM);
 
     // Use a QEMU specific reboot on QEMU
     qemu_reboot();
