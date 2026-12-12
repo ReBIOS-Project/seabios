@@ -354,6 +354,50 @@ ps2_mouse_command(int command, u8 *param)
     return ps2_command(1, command, param);
 }
 
+// Read the controller's A20 line, bit 1 of its output port.
+int
+i8042_a20(void)
+{
+    if (! CONFIG_PS2PORT)
+        return -1;
+
+    // Disable interrupts and keyboard/mouse, so that the next byte read is
+    // the output port.
+    u8 ps2ctr = GET_LOW(Ps2ctr);
+    u8 newctr = ((ps2ctr | I8042_CTR_AUXDIS | I8042_CTR_KBDDIS)
+                 & ~(I8042_CTR_KBDINT|I8042_CTR_AUXINT));
+    int ret = i8042_command(I8042_CMD_CTL_WCTR, &newctr);
+    if (ret)
+        return ret;
+
+    // Flush any interrupts already pending, then data that none took.
+    yield();
+    i8042_flush();
+
+    u8 param;
+    ret = i8042_command(I8042_CMD_CTL_ROUT, &param);
+
+    // Restore interrupts and keyboard/mouse.
+    int ret2 = i8042_command(I8042_CMD_CTL_WCTR, &ps2ctr);
+    if (ret)
+        return ret;
+    if (ret2)
+        return ret2;
+    return !!(param & I8042_OUT_A20);
+}
+
+// Clear the controller's A20 line.  Bit 0 of the output port holds the
+// processor in reset while clear; the rest is as Linux's boot code writes it
+// to set the line (0xdf).
+int
+i8042_a20_off(void)
+{
+    if (! CONFIG_PS2PORT)
+        return -1;
+    u8 param = 0xdf & ~I8042_OUT_A20;
+    return i8042_command(I8042_CMD_CTL_WOUT, &param);
+}
+
 
 /****************************************************************
  * IRQ handlers

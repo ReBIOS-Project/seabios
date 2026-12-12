@@ -11,6 +11,8 @@
 #define I8042_CMD_CTL_RCTR      0x0120
 #define I8042_CMD_CTL_WCTR      0x1060
 #define I8042_CMD_CTL_TEST      0x01aa
+#define I8042_CMD_CTL_ROUT      0x01d0
+#define I8042_CMD_CTL_WOUT      0x10d1
 
 #define I8042_CMD_KBD_TEST      0x01ab
 #define I8042_CMD_KBD_DISABLE   0x00ad
@@ -57,10 +59,15 @@
 #define I8042_CTR_AUXDIS        0x20
 #define I8042_CTR_XLATE         0x40
 
+// Output port bits.
+#define I8042_OUT_A20           0x02
+
 // ps2port.c
 void i8042_reboot(void);
 int ps2_kbd_command(int command, u8 *param);
 int ps2_mouse_command(int command, u8 *param);
+int i8042_a20(void);
+int i8042_a20_off(void);
 void ps2_check_event(void);
 void ps2port_setup(void);
 

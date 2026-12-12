@@ -8,17 +8,31 @@
 #include "biosvar.h" // GET_GLOBAL
 #include "bregs.h" // struct bregs
 #include "e820map.h" // E820_RAM
+#include "fw/rebios.h" // ReBIOSPresent
 #include "hw/pic.h" // pic_reset
+#include "hw/ps2port.h" // i8042_a20
 #include "malloc.h" // LegacyRamSize
 #include "output.h" // debug_enter
 #include "string.h" // memcpy_far
 #include "util.h" // handle_1553
 #include "x86.h" // set_a20
 
+// Under the ReBIOS hypervisor, as on IBM's PS/2s, the gate stays open while
+// either port 0x92 or the keyboard controller holds it open.
+static int
+a20_kbc(void)
+{
+    return CONFIG_CSM && GET_GLOBAL(ReBIOSPresent);
+}
+
 static void
 handle_152400(struct bregs *regs)
 {
     set_a20(0);
+    if (a20_kbc() && i8042_a20_off()) {
+        set_code_invalid(regs, RET_EUNSUPPORTED);
+        return;
+    }
     set_code_success(regs);
 }
 
@@ -32,7 +46,15 @@ handle_152401(struct bregs *regs)
 static void
 handle_152402(struct bregs *regs)
 {
-    regs->al = get_a20();
+    int a20 = get_a20();
+    if (!a20 && a20_kbc()) {
+        a20 = i8042_a20();
+        if (a20 < 0) {
+            set_code_invalid(regs, RET_EUNSUPPORTED);
+            return;
+        }
+    }
+    regs->al = a20;
     set_code_success(regs);
 }
 
