@@ -40,6 +40,31 @@ rebios_usb_call(u32 function, u32 disk, u64 lba, u32 count, void *buffer)
     return call.status;
 }
 
+static int
+rebios_usb_transfer(u32 disk, u32 function, u64 lba, u32 count, void *buffer)
+{
+    u32 status = rebios_usb_call(function, disk, lba, count, buffer);
+    u32 end = timer_calc(REBIOS_USB_TRANSFER_TIMEOUT);
+    while (status == REBIOS_USB_DISK_STATUS_PENDING) {
+        if (timer_check(end)) {
+            warn_timeout();
+            return DISK_RET_ETIMEOUT;
+        }
+        yield();
+        status = rebios_usb_call(REBIOS_USB_DISK_POLL, disk, 0, 0, NULL);
+    }
+    switch (status) {
+    case REBIOS_USB_DISK_STATUS_OK:
+        return DISK_RET_SUCCESS;
+    case REBIOS_USB_DISK_STATUS_NO_MEDIUM:
+        return DISK_RET_ENOTREADY;
+    case REBIOS_USB_DISK_STATUS_WRITE_PROTECTED:
+        return DISK_RET_EWRITEPROTECT;
+    default:
+        return DISK_RET_EBADTRACK;
+    }
+}
+
 int
 rebios_usb_process_op(struct disk_op_s *op)
 {
@@ -65,26 +90,74 @@ rebios_usb_process_op(struct disk_op_s *op)
 
     struct rebios_usb_drive_s *rdrive = container_of(
         op->drive_fl, struct rebios_usb_drive_s, drive);
-    u32 status = rebios_usb_call(function, rdrive->disk, op->lba, op->count
-                                 , op->buf_fl);
-    u32 end = timer_calc(REBIOS_USB_TRANSFER_TIMEOUT);
-    while (status == REBIOS_USB_DISK_STATUS_PENDING) {
-        if (timer_check(end)) {
-            warn_timeout();
-            return DISK_RET_ETIMEOUT;
+    return rebios_usb_transfer(rdrive->disk, function, op->lba, op->count
+                               , op->buf_fl);
+}
+
+// Whether every CHS address in a partition table that the geometry reaches
+// agrees with its partition's LBA. Addresses past cylinder 1022 hold the
+// CHS range's end, or anything else, and are skipped.
+static int
+rebios_usb_geometry_fits(struct mbr_s *mbr, u32 heads, u32 spt)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        struct partition_s *p = &mbr->partitions[i];
+        if (!p->type || !p->count)
+            continue;
+        struct packed_chs_s *chs[2] = { &p->first, &p->last };
+        u32 lba[2] = { p->lba, p->lba + p->count - 1 };
+        int j;
+        for (j = 0; j < 2; j++) {
+            if (lba[j] >= 1023 * heads * spt)
+                continue;
+            u32 cyl = chs[j]->cyllow | ((chs[j]->sptcyl & 0xc0) << 2);
+            u32 head = chs[j]->heads, sector = chs[j]->sptcyl & 0x3f;
+            if (!sector || sector > spt || head >= heads
+                || (cyl * heads + head) * spt + sector - 1 != lba[j])
+                return 0;
         }
-        yield();
-        status = rebios_usb_call(REBIOS_USB_DISK_POLL, rdrive->disk, 0, 0, NULL);
     }
-    switch (status) {
-    case REBIOS_USB_DISK_STATUS_OK:
-        return DISK_RET_SUCCESS;
-    case REBIOS_USB_DISK_STATUS_NO_MEDIUM:
-        return DISK_RET_ENOTREADY;
-    case REBIOS_USB_DISK_STATUS_WRITE_PROTECTED:
-        return DISK_RET_EWRITEPROTECT;
-    default:
-        return DISK_RET_EBADTRACK;
+    return 1;
+}
+
+// Find the geometry that a disk's partition table was laid out for, as
+// BIOSes do for USB hard disks: legacy OSes reach the disk by CHS with the
+// geometry that their partition table and boot sectors hold, which a disk
+// from another computer has from that computer's BIOS. A partition's last
+// address, at the end of a cylinder, gives the heads and sectors per track,
+// which every address that the geometry reaches must agree with.
+static void
+rebios_usb_guess_geometry(struct rebios_usb_drive_s *rdrive)
+{
+    struct mbr_s mbr;
+    if (rebios_usb_transfer(rdrive->disk, REBIOS_USB_DISK_READ, 0, 1, &mbr)
+        != DISK_RET_SUCCESS || mbr.signature != MBR_SIGNATURE)
+        return;
+    int i;
+    for (i = 0; i < 4; i++) {
+        struct partition_s *p = &mbr.partitions[i];
+        if (p->status & 0x7f)
+            return;
+    }
+    for (i = 0; i < 4; i++) {
+        struct partition_s *p = &mbr.partitions[i];
+        if (!p->type || !p->count)
+            continue;
+        u32 heads = p->last.heads + 1, spt = p->last.sptcyl & 0x3f;
+        if (!spt || heads > 255 || !rebios_usb_geometry_fits(&mbr, heads, spt))
+            continue;
+        u32 cylinders = 1024;
+        if (rdrive->drive.sectors < cylinders * heads * spt)
+            cylinders = (u32)rdrive->drive.sectors / (heads * spt);
+        if (!cylinders)
+            return;
+        dprintf(1, "ReBIOS USB disk %d: partition table geometry %d/%d/%d\n"
+                , rdrive->disk, cylinders, heads, spt);
+        rdrive->drive.lchs.cylinder = cylinders;
+        rdrive->drive.lchs.head = heads;
+        rdrive->drive.lchs.sector = spt;
+        return;
     }
 }
 
@@ -116,6 +189,7 @@ rebios_usb_add_disk(u32 disk, struct rebios_usb_disk_info *info)
     } else {
         rdrive->drive.blksize = info->block_size;
         rdrive->drive.sectors = info->blocks;
+        rebios_usb_guess_geometry(rdrive);
         boot_add_hd(&rdrive->drive, desc, prio);
     }
 }
